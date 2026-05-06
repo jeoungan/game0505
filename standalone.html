@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HSMU Campus Explorer</title>
+  <style>
+    :root { color-scheme: dark; --ink:#f7f1dc; --muted:#b7c7ca; --panel:#18212a; --edge:#52616b; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 18px;
+      background: linear-gradient(180deg, #20313c 0%, #111820 55%, #0b0f14 100%);
+      color: var(--ink); font-family: "Courier New", monospace;
+    }
+    .screen-panel { width: min(100%, 760px); border: 4px solid var(--edge); background: var(--panel); padding: 14px; box-shadow: 0 18px 0 #080b0f; }
+    .hud, .status-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .eyebrow, .status-row p { margin: 0; color: var(--muted); font-size: 14px; }
+    h1 { margin: 4px 0 0; font-size: clamp(22px, 5vw, 34px); line-height: 1.05; }
+    button { border: 2px solid var(--ink); background: #263846; color: var(--ink); cursor: pointer; font: inherit; padding: 8px 12px; box-shadow: 3px 3px 0 #000; }
+    button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #000; }
+    canvas {
+      display: block; width: 100%; max-width: 640px; aspect-ratio: 4 / 3; margin: 14px auto;
+      border: 4px solid #f0e3b2; background: #213d28; image-rendering: pixelated;
+    }
+    .status-row { border: 2px solid #3d4e56; padding: 10px; background: #10161c; }
+    #message { color: var(--ink); }
+    @media (max-width: 560px) { .hud, .status-row { align-items: stretch; flex-direction: column; } button { width: 100%; } }
+  </style>
+</head>
+<body>
+  <section class="screen-panel" aria-label="HSMU campus exploration game">
+    <div class="hud">
+      <div>
+        <p class="eyebrow">HSMU Campus Explorer</p>
+        <h1>&#54868;&#49457;&#51032;&#44284;&#54617;&#45824;&#54617;&#44368; &#53456;&#54744;</h1>
+      </div>
+      <button id="resetButton" type="button">&#45796;&#49884; &#49884;&#51089;</button>
+    </div>
+    <canvas id="gameCanvas" width="640" height="480" aria-label="game screen"></canvas>
+    <div class="status-row">
+      <p id="message"></p>
+      <p><span id="dangerCount">0</span>&#54924; &#51312;&#50864;</p>
+    </div>
+    <output id="debugState" hidden></output>
+  </section>
+
+  <script>
+    const TILE = 32;
+    const WORLD_W = 1536;
+    const WORLD_H = 1024;
+    const canvas = document.querySelector('#gameCanvas');
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    const messageEl = document.querySelector('#message');
+    const dangerEl = document.querySelector('#dangerCount');
+    const resetButton = document.querySelector('#resetButton');
+    const debugEl = document.querySelector('#debugState');
+
+    const TEXT = {
+      start: '\uC815\uBB38\uC5D0\uC11C \uCD9C\uBC1C\uD574 \uBE68\uAC04 \uC120 \uC548\uC758 \uACF5\uAC04\uB9CC \uB530\uB77C \uBCF8\uAD00 \uACC4\uB2E8\uAE4C\uC9C0 \uB3C4\uCC29\uD558\uC138\uC694.',
+      hit: '\uBAAC\uC2A4\uD130\uB97C \uB9CC\uB0AC\uC2B5\uB2C8\uB2E4. \uC815\uBB38\uC5D0\uC11C \uB2E4\uC2DC \uC2DC\uC791!',
+      win: '\uBCF8\uAD00 \uACC4\uB2E8 \uC785\uAD6C \uB3C4\uCC29! \uCEA0\uD37C\uC2A4 \uD0D0\uD5D8 \uC131\uACF5!',
+      assetFail: '\uB9F5 \uC774\uBBF8\uC9C0\uB97C \uBD88\uB7EC\uC624\uC9C0 \uBABB\uD574 \uC784\uC2DC \uC9C0\uB3C4\uB85C \uD45C\uC2DC\uD569\uB2C8\uB2E4.'
+    };
+
+    const mapImage = new Image();
+    let mapReady = false;
+    mapImage.onload = () => { mapReady = true; };
+    mapImage.onerror = () => { state.message = TEXT.assetFail; updateHud(); };
+    mapImage.src = 'assets/generated/hsmu-large-campus-map.png?v=walk-mask-2';
+
+    const heroSheet = new Image();
+    const monsterSheet = new Image();
+    let heroReady = false;
+    let monsterReady = false;
+    heroSheet.onload = () => { heroReady = true; };
+    monsterSheet.onload = () => { monsterReady = true; };
+    heroSheet.src = 'assets/generated/student-walk-processed/sheet-transparent.png?v=sprite-1';
+    monsterSheet.src = 'assets/generated/campus-monsters-processed/sheet-transparent.png?v=sprite-1';
+
+    const spawn = { x: 760, y: 842 };
+    const goal = { x: 1024, y: 318, r: 42 };
+    const walkZones = [
+      rect(0, 775, 1536, 105),        // bottom road
+      rect(705, 650, 160, 230),       // main gate bridge / entrance path
+      rect(715, 250, 150, 420),       // central vertical path
+      rect(470, 280, 250, 120),       // A hall front path
+      rect(180, 325, 610, 110),       // long upper-left red corridor
+      rect(70, 365, 260, 140),        // parking lot top
+      rect(20, 445, 300, 120),        // parking left loop
+      rect(30, 575, 250, 110),        // EV charging area
+      rect(250, 540, 120, 240),       // left vertical connection
+      rect(330, 330, 420, 330),       // athletic field enclosed region
+      rect(600, 290, 140, 110),       // small jog near A hall
+      rect(850, 305, 560, 100),       // main building front corridor
+      rect(1040, 360, 140, 175),      // plaza right neck
+      rect(890, 380, 280, 250),       // garden loop enclosed region
+      rect(895, 610, 125, 180),       // lower center connector
+      rect(1015, 610, 115, 175),      // lower right connector
+      rect(755, 150, 90, 250),        // narrow path between buildings
+      circle(1110, 470, 135),         // circular plaza area
+      circle(725, 360, 95),           // A hall bend
+    ];
+
+    const monsters = [
+      monster(225, 440, 0, 1, 0),
+      monster(585, 360, 1, 0, 1),
+      monster(930, 455, 0, 1, 2),
+      monster(1110, 610, -1, 0, 4),
+      monster(315, 650, 0, -1, 6),
+      monster(1310, 350, -1, 0, 5),
+      monster(520, 842, 1, 0, 3),
+      monster(1016, 842, -1, 0, 8),
+    ];
+
+    let state = createState();
+    let lastTime = performance.now();
+    let stepFrame = 0;
+
+    function rect(x, y, w, h) { return { kind: 'rect', x, y, w, h }; }
+    function circle(x, y, r) { return { kind: 'circle', x, y, r }; }
+    function monster(x, y, dx, dy, sprite) { return { x, y, dir: { x: dx, y: dy }, timer: 0, sprite }; }
+    function createState() {
+      return {
+        player: { x: spawn.x, y: spawn.y, facing: 'up' },
+        monsters: monsters.map((m) => ({ ...m, dir: { ...m.dir } })),
+        danger: 0,
+        won: false,
+        message: TEXT.start,
+      };
+    }
+
+    function isWalkable(x, y) {
+      return walkZones.some((zone) => {
+        if (zone.kind === 'rect') return x >= zone.x && x <= zone.x + zone.w && y >= zone.y && y <= zone.y + zone.h;
+        return Math.hypot(x - zone.x, y - zone.y) <= zone.r;
+      });
+    }
+
+    function movePlayer(dx, dy) {
+      if (state.won) return;
+      const nx = state.player.x + dx;
+      const ny = state.player.y + dy;
+      if (isWalkable(nx, ny)) {
+        state.player.x = nx;
+        state.player.y = ny;
+      }
+      if (dx > 0) state.player.facing = 'right';
+      if (dx < 0) state.player.facing = 'left';
+      if (dy > 0) state.player.facing = 'down';
+      if (dy < 0) state.player.facing = 'up';
+    }
+
+    function updateMonsters(ms) {
+      for (const m of state.monsters) {
+        m.timer += ms;
+        if (m.timer < 230) continue;
+        m.timer = 0;
+        const nx = m.x + m.dir.x * TILE;
+        const ny = m.y + m.dir.y * TILE;
+        if (!isWalkable(nx, ny)) {
+          m.dir.x *= -1;
+          m.dir.y *= -1;
+          continue;
+        }
+        m.x = nx;
+        m.y = ny;
+        if (Math.random() < 0.14) {
+          const open = [{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}].filter((d) => isWalkable(m.x + d.x * TILE, m.y + d.y * TILE));
+          if (open.length) m.dir = open[Math.floor(Math.random() * open.length)];
+        }
+      }
+    }
+
+    function checkState() {
+      if (!state.won && Math.hypot(state.player.x - goal.x, state.player.y - goal.y) <= goal.r) {
+        state.won = true;
+        state.message = TEXT.win;
+      }
+      if (state.won) return;
+      if (state.monsters.some((m) => Math.abs(m.x - state.player.x) < 30 && Math.abs(m.y - state.player.y) < 30)) {
+        state.player.x = spawn.x;
+        state.player.y = spawn.y;
+        state.danger += 1;
+        state.message = TEXT.hit;
+      }
+    }
+
+    function getCamera() {
+      return {
+        x: clamp(state.player.x - canvas.width / 2, 0, WORLD_W - canvas.width),
+        y: clamp(state.player.y - canvas.height / 2, 0, WORLD_H - canvas.height),
+      };
+    }
+
+    function render() {
+      const camera = getCamera();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      ctx.translate(-camera.x, -camera.y);
+      if (mapReady) ctx.drawImage(mapImage, 0, 0, WORLD_W, WORLD_H);
+      else drawFallbackMap();
+      drawGoalGlow();
+      const actors = [
+        ...state.monsters.map((m, i) => ({ kind: 'monster', actor: m, index: i, y: m.y })),
+        { kind: 'hero', y: state.player.y },
+      ].sort((a, b) => a.y - b.y);
+      for (const item of actors) {
+        if (item.kind === 'hero') drawHero();
+        else drawMonster(item.actor, item.index);
+      }
+      ctx.restore();
+      if (state.won) drawWinBanner();
+    }
+
+    function drawFallbackMap() {
+      ctx.fillStyle = '#3f8b4e';
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+      ctx.fillStyle = '#d6c48a';
+      for (const zone of walkZones) {
+        if (zone.kind === 'rect') ctx.fillRect(zone.x, zone.y, zone.w, zone.h);
+        else { ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.r, 0, Math.PI * 2); ctx.fill(); }
+      }
+    }
+
+    function drawGoalGlow() {
+      ctx.fillStyle = 'rgba(255, 230, 120, 0.25)';
+      ctx.beginPath();
+      ctx.arc(goal.x, goal.y, 42, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawHero() {
+      const x = state.player.x;
+      const y = state.player.y;
+      const frameSize = 96;
+      const rowByFacing = { down: 0, left: 1, right: 2, up: 3 };
+      const row = rowByFacing[state.player.facing] ?? 0;
+      const col = stepFrame % 4;
+      const drawW = 92;
+      const drawH = 92;
+      ctx.fillStyle = 'rgba(0,0,0,0.32)';
+      ctx.fillRect(x - 17, y + 16, 34, 9);
+      if (!heroReady) return;
+      ctx.drawImage(
+        heroSheet,
+        col * frameSize,
+        row * frameSize,
+        frameSize,
+        frameSize,
+        x - drawW / 2,
+        y - drawH + 26,
+        drawW,
+        drawH
+      );
+    }
+
+    function drawMonster(m, index) {
+      const x = m.x;
+      const y = m.y + Math.sin(performance.now() / 220 + index) * 3;
+      const frameSize = 128;
+      const sprite = m.sprite % 9;
+      const sx = (sprite % 3) * frameSize;
+      const sy = Math.floor(sprite / 3) * frameSize;
+      const drawW = 88;
+      const drawH = 88;
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.fillRect(x - 18, y + 16, 36, 9);
+      if (!monsterReady) return;
+      ctx.drawImage(
+        monsterSheet,
+        sx,
+        sy,
+        frameSize,
+        frameSize,
+        x - drawW / 2,
+        y - drawH + 29,
+        drawW,
+        drawH
+      );
+    }
+
+    function drawWinBanner() {
+      ctx.fillStyle = 'rgba(16, 22, 28, 0.86)';
+      ctx.fillRect(64, 176, 512, 112);
+      ctx.strokeStyle = '#f0e3b2';
+      ctx.strokeRect(64, 176, 512, 112);
+      ctx.fillStyle = '#f7f1dc';
+      ctx.font = '28px "Courier New", monospace';
+      ctx.fillText('\uD0D0\uD5D8 \uC131\uACF5!', 238, 226);
+      ctx.font = '16px "Courier New", monospace';
+      ctx.fillText('\uB2E4\uC2DC \uC2DC\uC791 \uBC84\uD2BC\uC73C\uB85C \uC7AC\uB3C4\uC804\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.', 166, 258);
+    }
+
+    function tick(now) {
+      const elapsed = now - lastTime;
+      lastTime = now;
+      updateMonsters(elapsed * 0.34);
+      checkState();
+      updateHud();
+      render();
+      requestAnimationFrame(tick);
+    }
+
+    function updateHud() {
+      messageEl.textContent = state.message;
+      dangerEl.textContent = String(state.danger);
+      debugEl.textContent = JSON.stringify({
+        x: state.player.x,
+        y: state.player.y,
+        danger: state.danger,
+        won: state.won,
+      });
+    }
+
+    function clamp(value, min, max) {
+      return Math.min(max, Math.max(min, value));
+    }
+
+    function reset() {
+      state = createState();
+      updateHud();
+      render();
+    }
+
+    window.addEventListener('keydown', (event) => {
+      const keyMap = {
+        ArrowUp: [0, -TILE], w: [0, -TILE], W: [0, -TILE],
+        ArrowDown: [0, TILE], s: [0, TILE], S: [0, TILE],
+        ArrowLeft: [-TILE, 0], a: [-TILE, 0], A: [-TILE, 0],
+        ArrowRight: [TILE, 0], d: [TILE, 0], D: [TILE, 0],
+      };
+      const delta = keyMap[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      movePlayer(delta[0], delta[1]);
+      stepFrame += 1;
+      checkState();
+      updateHud();
+      render();
+    });
+
+    resetButton.addEventListener('click', reset);
+    window.__hsmuDebug = {
+      getState: () => JSON.parse(JSON.stringify(state)),
+      isWalkable,
+    };
+    updateHud();
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
