@@ -8,9 +8,10 @@
     :root { color-scheme: dark; --ink:#f7f1dc; --muted:#b7c7ca; --panel:#18212a; --edge:#52616b; }
     * { box-sizing: border-box; }
     body {
-      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 18px;
+      margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 18px;
       background: linear-gradient(180deg, #20313c 0%, #111820 55%, #0b0f14 100%);
       color: var(--ink); font-family: "Courier New", monospace;
+      overscroll-behavior: none;
     }
     .screen-panel { width: min(100%, 760px); border: 4px solid var(--edge); background: var(--panel); padding: 14px; box-shadow: 0 18px 0 #080b0f; }
     .hud, .status-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -20,11 +21,39 @@
     button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #000; }
     canvas {
       display: block; width: 100%; max-width: 640px; aspect-ratio: 4 / 3; margin: 14px auto;
-      border: 4px solid #f0e3b2; background: #213d28; image-rendering: pixelated;
+      border: 4px solid #f0e3b2; background: #213d28; image-rendering: pixelated; touch-action: none;
     }
     .status-row { border: 2px solid #3d4e56; padding: 10px; background: #10161c; }
     #message { color: var(--ink); }
-    @media (max-width: 560px) { .hud, .status-row { align-items: stretch; flex-direction: column; } button { width: 100%; } }
+    .mobile-controls {
+      display: grid; justify-content: center; align-items: center; grid-template-columns: repeat(3, 58px);
+      grid-template-rows: repeat(2, 54px); gap: 8px; margin: 12px auto 0; touch-action: none;
+    }
+    .move-button {
+      width: 58px; height: 54px; padding: 0; display: grid; place-items: center;
+      font-size: 24px; line-height: 1; user-select: none; -webkit-user-select: none;
+    }
+    .move-button[data-move="up"] { grid-column: 2; grid-row: 1; }
+    .move-button[data-move="left"] { grid-column: 1; grid-row: 2; }
+    .move-button[data-move="down"] { grid-column: 2; grid-row: 2; }
+    .move-button[data-move="right"] { grid-column: 3; grid-row: 2; }
+    @media (max-width: 560px) {
+      body { align-items: start; padding: 8px; }
+      .screen-panel { padding: 10px; border-width: 3px; box-shadow: 0 10px 0 #080b0f; }
+      .hud, .status-row { align-items: stretch; flex-direction: column; }
+      h1 { font-size: clamp(20px, 7vw, 28px); }
+      .eyebrow, .status-row p { font-size: 13px; }
+      #resetButton { width: 100%; }
+      canvas { width: min(100%, 69dvh); margin: 10px auto; border-width: 3px; }
+      .mobile-controls { grid-template-columns: repeat(3, minmax(52px, 17vw)); grid-template-rows: repeat(2, 52px); gap: 7px; }
+      .move-button { width: 100%; height: 52px; font-size: 22px; }
+    }
+    @media (max-height: 680px) and (max-width: 560px) {
+      canvas { width: min(100%, 61dvh); }
+      .status-row { padding: 8px; }
+      .mobile-controls { grid-template-rows: repeat(2, 46px); }
+      .move-button { height: 46px; }
+    }
   </style>
 </head>
 <body>
@@ -41,6 +70,12 @@
       <p id="message"></p>
       <p><span id="dangerCount">0</span>&#54924; &#51312;&#50864;</p>
     </div>
+    <div class="mobile-controls" aria-label="mobile movement controls">
+      <button class="move-button" type="button" data-move="up" aria-label="move up">&#9650;</button>
+      <button class="move-button" type="button" data-move="left" aria-label="move left">&#9664;</button>
+      <button class="move-button" type="button" data-move="down" aria-label="move down">&#9660;</button>
+      <button class="move-button" type="button" data-move="right" aria-label="move right">&#9654;</button>
+    </div>
     <output id="debugState" hidden></output>
   </section>
 
@@ -54,6 +89,7 @@
     const messageEl = document.querySelector('#message');
     const dangerEl = document.querySelector('#dangerCount');
     const resetButton = document.querySelector('#resetButton');
+    const moveButtons = document.querySelectorAll('.move-button');
     const debugEl = document.querySelector('#debugState');
 
     const TEXT = {
@@ -149,6 +185,14 @@
       if (dx < 0) state.player.facing = 'left';
       if (dy > 0) state.player.facing = 'down';
       if (dy < 0) state.player.facing = 'up';
+    }
+
+    function tryMove(dx, dy) {
+      movePlayer(dx, dy);
+      stepFrame += 1;
+      checkState();
+      updateHud();
+      render();
     }
 
     function updateMonsters(ms) {
@@ -323,22 +367,55 @@
       render();
     }
 
+    const keyMap = {
+      ArrowUp: [0, -TILE], w: [0, -TILE], W: [0, -TILE],
+      ArrowDown: [0, TILE], s: [0, TILE], S: [0, TILE],
+      ArrowLeft: [-TILE, 0], a: [-TILE, 0], A: [-TILE, 0],
+      ArrowRight: [TILE, 0], d: [TILE, 0], D: [TILE, 0],
+    };
+    const moveMap = {
+      up: [0, -TILE],
+      down: [0, TILE],
+      left: [-TILE, 0],
+      right: [TILE, 0],
+    };
+
     window.addEventListener('keydown', (event) => {
-      const keyMap = {
-        ArrowUp: [0, -TILE], w: [0, -TILE], W: [0, -TILE],
-        ArrowDown: [0, TILE], s: [0, TILE], S: [0, TILE],
-        ArrowLeft: [-TILE, 0], a: [-TILE, 0], A: [-TILE, 0],
-        ArrowRight: [TILE, 0], d: [TILE, 0], D: [TILE, 0],
-      };
       const delta = keyMap[event.key];
       if (!delta) return;
       event.preventDefault();
-      movePlayer(delta[0], delta[1]);
-      stepFrame += 1;
-      checkState();
-      updateHud();
-      render();
+      tryMove(delta[0], delta[1]);
     });
+
+    for (const button of moveButtons) {
+      const delta = moveMap[button.dataset.move];
+      button.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        tryMove(delta[0], delta[1]);
+      });
+    }
+
+    let touchStart = null;
+    canvas.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'mouse') return;
+      event.preventDefault();
+      touchStart = { x: event.clientX, y: event.clientY };
+      canvas.setPointerCapture?.(event.pointerId);
+    });
+    canvas.addEventListener('pointerup', (event) => {
+      if (!touchStart || event.pointerType === 'mouse') return;
+      event.preventDefault();
+      const dx = event.clientX - touchStart.x;
+      const dy = event.clientY - touchStart.y;
+      touchStart = null;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+      if (Math.abs(dx) > Math.abs(dy)) {
+        tryMove(dx > 0 ? TILE : -TILE, 0);
+      } else {
+        tryMove(0, dy > 0 ? TILE : -TILE);
+      }
+    });
+    canvas.addEventListener('pointercancel', () => { touchStart = null; });
 
     resetButton.addEventListener('click', reset);
     window.__hsmuDebug = {
